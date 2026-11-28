@@ -10,7 +10,7 @@
 ; 用户数据（流量统计、设置）位于 %LOCALAPPDATA%\XHotspot，卸载时保留
 ; ============================================================
 #define MyAppName "HotspotX"
-#define MyAppVersion "0.8.6"
+#define MyAppVersion "0.8.7"
 #define MyAppPublisher "HotspotX"
 ; 进程名/文件名统一为 HotspotX，与安装向导里显示的程序名一致
 #define MyAppExeName "HotspotX.exe"
@@ -27,11 +27,11 @@ AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL=https://github.com/xieqsei/HotspotX
 AppSupportURL=https://github.com/xieqsei/HotspotX/issues
-VersionInfoVersion=0.8.6.0
+VersionInfoVersion=0.8.7.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=HotspotX 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=0.8.6
+VersionInfoProductVersion=0.8.7
 UninstallDisplayName={#MyAppName}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
@@ -53,6 +53,10 @@ AllowNoIcons=yes
 [Languages]
 Name: "cn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+cn.KeepDataPrompt=是否保留个人数据（流量统计与设置）？%n%n数据目录：%1%n%n选择「是」保留（默认）；选择「否」将删除该目录。
+en.KeepDataPrompt=Keep your personal data (traffic statistics and settings)?%n%nData folder: %1%n%nChoose Yes to keep it (default), or No to delete it.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -136,4 +140,21 @@ begin
   DeleteFile(ExpandConstant('{app}\XHotspot.runtimeconfig.json'));
 
   Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir: String;
+begin
+  { 卸载完成后询问是否保留个人数据：默认保留（Yes 为默认按钮）；
+    静默卸载不询问，也不删除个人数据 }
+  if CurUninstallStep <> usPostUninstall then Exit;
+  if UninstallSilent then Exit;
+
+  DataDir := ExpandConstant('{localappdata}\XHotspot');
+  if not DirExists(DataDir) then Exit;
+
+  if MsgBox(ExpandConstant('{cm:KeepDataPrompt,' + DataDir + '}'), mbConfirmation,
+            MB_YESNO or MB_DEFBUTTON1) = IDNO then
+    DelTree(DataDir, True, True, True);
 end;

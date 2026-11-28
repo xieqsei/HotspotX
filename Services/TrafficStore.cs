@@ -32,6 +32,10 @@ public sealed class TrafficStore
 
     private static string FilePath => Path.Combine(Folder, "traffic.json");
     private static string HourPath => Path.Combine(Folder, "traffic-hourly.json");
+    private static string SchemaPath => Path.Combine(Folder, "traffic.schema");
+
+    // 2 = 下载/上传按「客户端视角」记录（旧版把两个方向记反了，加载时自动互换）
+    private const string SchemaVersion = "2";
 
     public TrafficStore()
     {
@@ -98,9 +102,8 @@ public sealed class TrafficStore
                 var loaded = JsonSerializer.Deserialize<List<DayEntry>>(File.ReadAllText(FilePath));
                 if (loaded is not null)
                 {
-                    // 只保留最近 90 天
-                    var cutoff = DateTime.Now.Date.AddDays(-90).ToString("yyyy-MM-dd");
-                    _days.AddRange(loaded.Where(d => string.CompareOrdinal(d.Date, cutoff) >= 0));
+                    // 按天数据长期保留
+                    _days.AddRange(loaded);
                 }
             }
 
@@ -109,10 +112,19 @@ public sealed class TrafficStore
                 var loadedHours = JsonSerializer.Deserialize<List<HourEntry>>(File.ReadAllText(HourPath));
                 if (loadedHours is not null)
                 {
-                    // 按小时的数据只保留最近 7 天
-                    var cutoff = DateTime.Now.Date.AddDays(-7).ToString("yyyy-MM-dd");
+                    // 按小时的数据保留最近 30 天
+                    var cutoff = DateTime.Now.Date.AddDays(-30).ToString("yyyy-MM-dd");
                     _hours.AddRange(loadedHours.Where(h => string.CompareOrdinal(h.Date, cutoff) >= 0));
                 }
+            }
+
+            // 旧版本记录的方向与界面标签相反，升级后一次性互换，保证历史与实时口径一致
+            if (!File.Exists(SchemaPath))
+            {
+                foreach (var day in _days) (day.Rx, day.Tx) = (day.Tx, day.Rx);
+                foreach (var hour in _hours) (hour.Rx, hour.Tx) = (hour.Tx, hour.Rx);
+                Save();
+                try { File.WriteAllText(SchemaPath, SchemaVersion); } catch { }
             }
         }
         catch
@@ -126,8 +138,17 @@ public sealed class TrafficStore
         try
         {
             Directory.CreateDirectory(Folder);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(_days, new JsonSerializerOptions { WriteIndented = true }));
-            File.WriteAllText(HourPath, JsonSerializer.Serialize(_hours, new JsonSerializerOptions { WriteIndented = true }));
+
+            // 没有数据就不落盘，避免产生空文件
+            if (_days.Count > 0)
+                File.WriteAllText(FilePath, JsonSerializer.Serialize(_days, new JsonSerializerOptions { WriteIndented = true }));
+            else if (File.Exists(FilePath))
+                File.Delete(FilePath);
+
+            if (_hours.Count > 0)
+                File.WriteAllText(HourPath, JsonSerializer.Serialize(_hours, new JsonSerializerOptions { WriteIndented = true }));
+            else if (File.Exists(HourPath))
+                File.Delete(HourPath);
         }
         catch
         {

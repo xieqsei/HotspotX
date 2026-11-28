@@ -9,9 +9,9 @@
     <AssemblyName>HotspotX</AssemblyName>
     <AssemblyTitle>HotspotX</AssemblyTitle>
     <Product>HotspotX</Product>
-    <Version>0.8.6</Version>
-    <FileVersion>0.8.6.0</FileVersion>
-    <AssemblyVersion>0.8.6.0</AssemblyVersion>
+    <Version>0.8.7</Version>
+    <FileVersion>0.8.7.0</FileVersion>
+    <AssemblyVersion>0.8.7.0</AssemblyVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

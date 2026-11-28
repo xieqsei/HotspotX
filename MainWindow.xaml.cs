@@ -17,6 +17,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -37,7 +38,7 @@ public sealed partial class MainWindow : Window
     private const int WindowHeight = 600;
     private const double NavExpandedWidth = 144;
     private const double NavCollapsedWidth = 48;
-    private const string AppVersion = "0.8.6";
+    private const string AppVersion = "0.8.7";
 
     private readonly AppWindow _appWindow;
     private readonly TetheringService _tether = new();
@@ -2320,7 +2321,7 @@ public sealed partial class MainWindow : Window
         EmptyBlacklistText.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void SetHint(string text) => ConfigHint.Text = I18n.T(text);
+    private void SetHint(string text, params object[] args) => ConfigHint.Text = I18n.T(text, args);
 
     /// <summary>记录一条「最近活动」，仅保留最近 6 条。</summary>
     private void AddActivity(string text, bool accent = true)
@@ -2812,6 +2813,63 @@ public sealed partial class MainWindow : Window
         public string Display { get; set; } = "";
         public string Mode { get; set; } = "auto";
         public string Profile { get; set; } = "";
+    }
+
+    // ---------- 本地数据目录 ----------
+
+    private static string DataFolderPath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XHotspot");
+
+    /// <summary>点击「流量用量」卡片：在底部提示条显示流量数据占用空间（不含设置与日志）。</summary>
+    private void UsageCard_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        // 卡片内的按钮、下拉、日期选择与滚动区域不触发提示，避免误触
+        if (IsInteractiveElement(e.OriginalSource as DependencyObject)) return;
+
+        try
+        {
+            long size = 0;
+            foreach (var name in new[] { "traffic.json", "traffic-hourly.json" })
+            {
+                var file = Path.Combine(DataFolderPath, name);
+                if (File.Exists(file)) size += new FileInfo(file).Length;
+            }
+
+            SetHint("hint.datasize", TrafficMonitor.FormatBytes(size));
+            Diagnostics.Log.Write($"data-size: {size} bytes");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Write("data-size: FAILED " + ex.Message);
+        }
+    }
+
+    private static bool IsInteractiveElement(DependencyObject? element)
+    {
+        while (element is not null)
+        {
+            if (element is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase
+                || element is Microsoft.UI.Xaml.Controls.Primitives.Selector
+                || element is CalendarDatePicker)
+                return true;
+
+            element = VisualTreeHelper.GetParent(element);
+        }
+
+        return false;
+    }
+
+    private void OpenDataFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(DataFolderPath);
+            Process.Start(new ProcessStartInfo { FileName = DataFolderPath, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Write("open-data-folder: " + ex.Message);
+        }
     }
 
     // ---------- 托盘与生命周期 ----------

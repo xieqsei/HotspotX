@@ -103,17 +103,18 @@ public sealed class TrafficMonitor
             return;
         }
 
-        SessionDownBytes = rx - _baseRx;
-        SessionUpBytes = tx - _baseTx;
+        // 热点视角：网卡「发出」的字节 = 客户端下载，「收到」的字节 = 客户端上传
+        SessionDownBytes = tx - _baseTx;
+        SessionUpBytes = rx - _baseRx;
 
         var seconds = _rateWatch.Elapsed.TotalSeconds;
         if (seconds < 0.5) return;
 
-        var deltaRx = Math.Max(0, rx - _lastRx);
-        var deltaTx = Math.Max(0, tx - _lastTx);
+        var deltaDown = Math.Max(0, tx - _lastTx);
+        var deltaUp = Math.Max(0, rx - _lastRx);
 
-        DownMbps = deltaRx * 8.0 / seconds / 1_000_000.0;
-        UpMbps = deltaTx * 8.0 / seconds / 1_000_000.0;
+        DownMbps = deltaDown * 8.0 / seconds / 1_000_000.0;
+        UpMbps = deltaUp * 8.0 / seconds / 1_000_000.0;
         if (RateMbps > _peakMbps) _peakMbps = RateMbps;
 
         _lastRx = rx;
@@ -121,7 +122,7 @@ public sealed class TrafficMonitor
         _rateWatch.Restart();
 
         PushHistory(DownMbps, UpMbps);
-        _store.Add(deltaRx, deltaTx);
+        _store.Add(deltaDown, deltaUp);
     }
 
     private void PushHistory(double down, double up)
@@ -159,12 +160,21 @@ public sealed class TrafficMonitor
     {
         try
         {
-            var v4 = nic.GetIPv4Statistics();
-            return (v4.BytesReceived, v4.BytesSent);
+            // 取 IPv4 + IPv6 合计，热点客户端常用 IPv6，只统计 v4 会少算
+            var ip = nic.GetIPStatistics();
+            return (ip.BytesReceived, ip.BytesSent);
         }
         catch
         {
-            return (0, 0);
+            try
+            {
+                var v4 = nic.GetIPv4Statistics();
+                return (v4.BytesReceived, v4.BytesSent);
+            }
+            catch
+            {
+                return (0, 0);
+            }
         }
     }
 
