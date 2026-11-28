@@ -20,11 +20,21 @@ internal static class UpdateService
     public const string RepoUrl = "https://github.com/xieqsei/HotspotX";
     public const string ReleasesUrl = "https://github.com/xieqsei/HotspotX/releases";
 
-    private static readonly HttpClient Http = CreateClient();
+    private static readonly HttpClient DirectClient = CreateClient(useSystemProxy: false);
+    private static readonly HttpClient ProxyClient = CreateClient(useSystemProxy: true);
 
-    private static HttpClient CreateClient()
+    private static HttpClient CreateClient(bool useSystemProxy)
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        var handler = new HttpClientHandler();
+        if (!useSystemProxy)
+        {
+            // 先直连：部分代理（如本机 VPN/Clash）会把 api.github.com 拦成 403，
+            // 直连通常可用；直连失败时再回退到系统代理。
+            handler.UseProxy = false;
+            handler.Proxy = null;
+        }
+
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("HotspotX-Updater/1.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
@@ -33,8 +43,31 @@ internal static class UpdateService
     /// <summary>获取最新正式版信息；网络或解析失败时抛出异常，由调用方提示。</summary>
     public static async Task<UpdateInfo> GetLatestAsync(CancellationToken ct = default)
     {
+        Exception? directError = null;
+        try
+        {
+            return await FetchAsync(DirectClient, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            directError = ex;
+        }
+
+        try
+        {
+            return await FetchAsync(ProxyClient, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Write($"update-check failed: direct={directError.Message} | proxy={ex.Message}");
+            throw;
+        }
+    }
+
+    private static async Task<UpdateInfo> FetchAsync(HttpClient client, CancellationToken ct)
+    {
         var url = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
-        var json = await Http.GetStringAsync(url, ct).ConfigureAwait(false);
+        var json = await client.GetStringAsync(url, ct).ConfigureAwait(false);
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
