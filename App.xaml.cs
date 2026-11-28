@@ -87,10 +87,13 @@ public partial class App : Application
         }
         catch { }
 
-        // 必须在窗口出现前抓取桌面，否则会拍到自己的窗口
+        // 必须在窗口出现前抓取桌面，否则会拍到自己的窗口；托盘启动时按需再抓，避免常驻占用
         DesktopBackdropCapture.Result? backdrop = null;
-        try { backdrop = DesktopBackdropCapture.Capture(); }
-        catch { }
+        if (!startHidden)
+        {
+            try { backdrop = DesktopBackdropCapture.Capture(); }
+            catch { }
+        }
 
         MainWindow = new MainWindow(startHidden, backdrop, autoStarted);
     }

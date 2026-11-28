@@ -9,6 +9,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
@@ -36,7 +37,7 @@ public sealed partial class MainWindow : Window
     private const int WindowHeight = 600;
     private const double NavExpandedWidth = 144;
     private const double NavCollapsedWidth = 48;
-    private const string AppVersion = "0.8.5";
+    private const string AppVersion = "0.8.6";
 
     private readonly AppWindow _appWindow;
     private readonly TetheringService _tether = new();
@@ -60,7 +61,7 @@ public sealed partial class MainWindow : Window
     private readonly HashSet<string> _blockedIps = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<string> _lastSources = Array.Empty<string>();
     private TrayIcon? _tray;
-    private readonly DesktopBackdropCapture.Result? _desktopBackdrop;
+    private DesktopBackdropCapture.Result? _desktopBackdrop;
     private readonly bool _autoStarted;
     private bool _narrowLayout;
     private bool _navAutoCollapsed;
@@ -90,6 +91,10 @@ public sealed partial class MainWindow : Window
     private DateTime _localRetryAfter = DateTime.MinValue;
     private int _tickCounter;
     private readonly Stopwatch _uptime = new();
+    private bool _isWindowVisible;
+    private bool _backdropApplied;
+    private DateTime _lastAutoOffAt = DateTime.UtcNow;
+    private CancellationTokenSource? _hiddenTrimCts;
 
     public MainWindow(bool startHidden, DesktopBackdropCapture.Result? desktopBackdrop = null, bool autoStarted = false)
     {
@@ -110,7 +115,11 @@ public sealed partial class MainWindow : Window
             LoadSettingsIntoUi();
 
             ApplyTheme();
-            ApplyBackdrop();
+            if (!startHidden)
+            {
+                ApplyBackdrop();
+                _backdropApplied = true;
+            }
 
             _tray = new TrayIcon(ShowFromTray, ToggleFromTray, Quit,
                 () => (IsHotspotOn, UseLocalAp ? 0 : _tether.ClientCount));
@@ -2223,6 +2232,11 @@ public sealed partial class MainWindow : Window
     /// <summary>无人连接计时：达到设定时长后自动关闭热点。</summary>
     private async Task TrackAutoOffAsync()
     {
+        // 用真实经过时间计时，避免隐藏到托盘后降低刷新频率影响倒计时
+        var now = DateTime.UtcNow;
+        var elapsed = Math.Max(1, (int)Math.Round((now - _lastAutoOffAt).TotalSeconds));
+        _lastAutoOffAt = now;
+
         if (!IsHotspotOn || !_settings.AutoOffEnabled)
         {
             _idleSeconds = 0;
@@ -2236,7 +2250,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        _idleSeconds++;
+        _idleSeconds += elapsed;
         var limit = Math.Max(1, _settings.AutoOffMinutes) * 60;
         if (_idleSeconds < limit || _autoOffPending) return;
 
@@ -2806,13 +2820,83 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            CancelHiddenTrim();
+
+            // 托盘启动或刚从托盘恢复时，桌面底图是按需抓取/重建的
+            if (!_backdropApplied)
+            {
+                _backdropApplied = true;
+                if (_desktopBackdrop is null)
+                {
+                    try { _desktopBackdrop = DesktopBackdropCapture.Capture(); } catch { }
+                }
+                ApplyBackdrop();
+            }
+
+            _timer.Interval = TimeSpan.FromSeconds(1);
             _appWindow.Show();
             Activate();
+            _isWindowVisible = true;
         }
         catch { }
     }
 
-    private void HideToTray() => _appWindow.Hide();
+    private void HideToTray()
+    {
+        _appWindow.Hide();
+        _isWindowVisible = false;
+        // 隐藏期间降低刷新频率，减少唤醒与耗电
+        _timer.Interval = TimeSpan.FromSeconds(5);
+        ScheduleHiddenTrim();
+    }
+
+    /// <summary>隐藏 30 秒后释放壁纸底图并回收工作集，降低托盘常驻内存。</summary>
+    private void ScheduleHiddenTrim()
+    {
+        CancelHiddenTrim();
+        var cts = new CancellationTokenSource();
+        _hiddenTrimCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try { await Task.Delay(TimeSpan.FromSeconds(30), cts.Token); }
+            catch { return; }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (cts.IsCancellationRequested || _isWindowVisible) return;
+
+                try
+                {
+                    WallpaperLayer.Source = null;
+                    _desktopBackdrop = null;   // 释放抓屏像素缓冲
+                    _backdropApplied = false;
+                    EmptyWorkingSet(GetCurrentProcess());
+                    Diagnostics.Log.Write("tray: backdrop released, working set trimmed");
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.Log.Write("tray: trim failed " + ex.Message);
+                }
+            });
+        });
+    }
+
+    private void CancelHiddenTrim()
+    {
+        try
+        {
+            _hiddenTrimCts?.Cancel();
+            _hiddenTrimCts?.Dispose();
+        }
+        catch { }
+        _hiddenTrimCts = null;
+    }
+
+    [System.Runtime.InteropServices.DllImport("psapi.dll")]
+    private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
 
     /// <summary>安装/升级时由 --exit 触发：走完整退出流程（停热点、注销托盘），而不是只隐藏窗口。</summary>
     public void RequestExit()
@@ -2830,6 +2914,7 @@ public sealed partial class MainWindow : Window
     private async void Quit()
     {
         _exiting = true;
+        CancelHiddenTrim();
         _timer.Stop();
         SleepBlocker.SetHotspotActive(false);
         _tray?.Dispose();
