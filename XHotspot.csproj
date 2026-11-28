@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>XHotspot</RootNamespace>
+    <!-- 进程名/文件名统一为 HotspotX（与显示名一致）；命名空间仍保留 XHotspot 不影响代码 -->
+    <AssemblyName>HotspotX</AssemblyName>
+    <AssemblyTitle>HotspotX</AssemblyTitle>
+    <Product>HotspotX</Product>
+    <Version>0.8.4</Version>
+    <FileVersion>0.8.4.0</FileVersion>
+    <AssemblyVersion>0.8.4.0</AssemblyVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <WindowsSdkPackageVersion>10.0.19041.38</WindowsSdkPackageVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\app-icon.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\app-icon-24.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
+  </ItemGroup>
+
+  <!--
+    dotnet publish 默认不会把 WinUI 的 XAML 编译产物（.xbf 与 .pri）带到发布目录，
+    缺少这些文件时程序启动会抛 XamlParseException。发布完成后从构建输出补齐。
+  -->
+  <Target Name="CopyWinUiXamlPayloadToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_WinUiXamlPayload Include="$(TargetDir)*.xbf" />
+      <_WinUiXamlPayload Include="$(TargetDir)*.pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_WinUiXamlPayload)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

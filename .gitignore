@@ -1,0 +1,23 @@
+# 构建产物
+bin/
+obj/
+publish/
+dist/
+
+# 编辑器与工具
+.vs/
+.vscode/
+*.user
+*.suo
+*.userprefs
+.idea/
+
+# 安装包输出
+*.exe
+*.msi
+!Assets/*.exe
+
+# 截图与临时文件
+.screenshots/
+.tmp/
+*.log

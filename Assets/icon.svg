@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">
+  <!--
+    HotspotX 应用图标（56x56 逻辑坐标）
+    与 Assets/icon-generator.ps1、MainWindow.xaml 关于页 Canvas 图标保持一致：
+      背景  线性渐变 #3A63A5 -> #19335C，圆角 14
+      图案  内弧 R11 / 外弧 R17，每侧 90 度弧（135 -> 225），线宽 2.8，圆头
+      中心  直径 8 的白色圆点
+    修改后运行 Assets/icon-generator.ps1 重新生成 app.ico 与 app-icon.png
+  -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3A63A5"/>
+      <stop offset="1" stop-color="#19335C"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="56" height="56" rx="14" ry="14" fill="url(#bg)"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round">
+    <path d="M 20.22 35.78 A 11 11 0 0 1 20.22 20.22"/>
+    <path d="M 35.78 20.22 A 11 11 0 0 1 35.78 35.78"/>
+    <path d="M 15.98 40.02 A 17 17 0 0 1 15.98 15.98"/>
+    <path d="M 40.02 15.98 A 17 17 0 0 1 40.02 40.02"/>
+  </g>
+  <circle cx="28" cy="28" r="4" fill="#FFFFFF"/>
+</svg>
