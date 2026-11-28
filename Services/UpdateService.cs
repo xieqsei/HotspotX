@@ -57,11 +57,39 @@ internal static class UpdateService
         {
             return await FetchAsync(ProxyClient, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception proxyError)
         {
-            Diagnostics.Log.Write($"update-check failed: direct={directError.Message} | proxy={ex.Message}");
-            throw;
+            // 最后回退：releases/latest 会 302 到 /releases/tag/vX.Y.Z，
+            // 这条路不消耗 GitHub API 配额，可绕开限流。
+            try
+            {
+                return await FetchFromRedirectAsync(DirectClient, ct).ConfigureAwait(false);
+            }
+            catch (Exception redirectError)
+            {
+                Diagnostics.Log.Write(
+                    $"update-check failed: direct={directError.Message} | proxy={proxyError.Message} | redirect={redirectError.Message}");
+                throw;
+            }
         }
+    }
+
+    private static async Task<UpdateInfo> FetchFromRedirectAsync(HttpClient client, CancellationToken ct)
+    {
+        using var response = await client
+            .GetAsync($"{RepoUrl}/releases/latest", HttpCompletionOption.ResponseHeadersRead, ct)
+            .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        var finalUrl = response.RequestMessage?.RequestUri?.ToString() ?? string.Empty;
+        const string marker = "/releases/tag/";
+        var index = finalUrl.IndexOf(marker, StringComparison.Ordinal);
+        if (index < 0) throw new InvalidOperationException("release tag not found");
+
+        var tag = Uri.UnescapeDataString(finalUrl[(index + marker.Length)..]).Trim('/');
+        if (string.IsNullOrWhiteSpace(tag)) throw new InvalidOperationException("release tag empty");
+
+        return new UpdateInfo(tag.TrimStart('v', 'V'), ReleasesUrl, null);
     }
 
     private static async Task<UpdateInfo> FetchAsync(HttpClient client, CancellationToken ct)

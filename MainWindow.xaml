@@ -1120,7 +1120,7 @@
                                     </ComboBox>
                                     <Grid>
                                         <TextBlock Text="切换后立即生效。" Tag="set.lang.note" Style="{StaticResource SubtleStyle}" />
-                                        <TextBlock x:Name="VersionText" Text="版本 0.8.5" FontSize="10" HorizontalAlignment="Right"
+                                        <TextBlock x:Name="VersionText" Text="版本 0.8.6" FontSize="10" HorizontalAlignment="Right"
                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                     </Grid>
                                 </StackPanel>
