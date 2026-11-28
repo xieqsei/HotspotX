@@ -87,9 +87,10 @@ public partial class App : Application
         }
         catch { }
 
-        // 必须在窗口出现前抓取桌面，否则会拍到自己的窗口；托盘启动时按需再抓，避免常驻占用
+        // 必须在窗口出现前抓取桌面，否则会拍到自己的窗口；托盘启动时按需再抓，避免常驻占用。
+        // 亚克力 / 纯色模式不使用壁纸底图，跳过抓取可省下一次全屏缓冲（约 15 MB 临时内存）
         DesktopBackdropCapture.Result? backdrop = null;
-        if (!startHidden)
+        if (!startHidden && AppSettings.Load().UsesWallpaper)
         {
             try { backdrop = DesktopBackdropCapture.Capture(); }
             catch { }

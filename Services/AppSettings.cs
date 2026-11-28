@@ -49,6 +49,11 @@ public sealed class AppSettings
     /// <summary>窗口背景：mica / acrylic / solid。</summary>
     public string Backdrop { get; set; } = "mica";
 
+    /// <summary>当前背景材质是否需要桌面壁纸底图（只有云母模式会叠一层桌面截图）。</summary>
+    public bool UsesWallpaper =>
+        !string.Equals(Backdrop, "acrylic", StringComparison.Ordinal) &&
+        !string.Equals(Backdrop, "solid", StringComparison.Ordinal);
+
     /// <summary>上次关闭时的窗口客户区宽度（DIP）；0 表示从未调整过，首次启动用默认尺寸。</summary>
     public double WindowWidth { get; set; }
 

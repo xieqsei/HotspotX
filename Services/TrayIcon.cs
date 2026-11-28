@@ -6,7 +6,8 @@ namespace XHotspot.Services;
 
 /// <summary>
 /// 纯 Win32 Shell_NotifyIcon 实现的托盘图标，不依赖额外 NuGet 包。
-/// 菜单：打开面板 / 开/关热点 / 退出。
+/// 图标与通知气泡由这里负责；右键菜单交给 <see cref="TrayMenuWindow"/> 弹出，
+/// 以便和主窗口使用同一套亚克力 / 云母材质与明暗主题。
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
@@ -16,7 +17,6 @@ internal sealed class TrayIcon : IDisposable
     private const int WM_LBUTTONDBLCLK = 0x0203;
     private const int WM_RBUTTONUP = 0x0205;
     private const int WM_CONTEXTMENU = 0x007B;
-    private const int WM_NULL = 0x0000;
 
     private const uint NIF_MESSAGE = 0x01;
     private const uint NIF_ICON = 0x02;
@@ -39,18 +39,8 @@ internal sealed class TrayIcon : IDisposable
 
     private const uint NOTIFYICON_VERSION_4 = 4;
 
-    private const uint MF_STRING = 0x0000;
-    private const uint MF_SEPARATOR = 0x0800;
-    private const uint TPM_RETURNCMD = 0x0100;
-    private const uint TPM_RIGHTBUTTON = 0x0002;
-
-    private const int ID_OPEN = 1;
-    private const int ID_TOGGLE = 2;
-    private const int ID_EXIT = 3;
-
     private readonly Action _onOpen;
-    private readonly Action _onToggle;
-    private readonly Action _onExit;
+    private readonly Action<int, int> _onMenu;
     private readonly Func<(bool isOn, int clients)> _stateProvider;
 
     private readonly WndProcDelegate _wndProc;
@@ -60,11 +50,10 @@ internal sealed class TrayIcon : IDisposable
     private bool _disposed;
     private string _lastTip = "";
 
-    public TrayIcon(Action onOpen, Action onToggle, Action onExit, Func<(bool, int)> stateProvider)
+    public TrayIcon(Action onOpen, Action<int, int> onMenu, Func<(bool, int)> stateProvider)
     {
         _onOpen = onOpen;
-        _onToggle = onToggle;
-        _onExit = onExit;
+        _onMenu = onMenu;
         _stateProvider = stateProvider;
         _wndProc = WndProc;
 
@@ -82,7 +71,7 @@ internal sealed class TrayIcon : IDisposable
         };
         RegisterClassEx(ref wc);
 
-        // 普通隐藏窗口（而非 message-only），保证 TrackPopupMenu 能正常弹出与消失
+        // 普通隐藏窗口（而非 message-only）：右键回调后由主窗口弹出亚克力菜单
         _hwnd = CreateWindowEx(0, className, "XHotspotTray", 0x80000000 /* WS_POPUP */, 0, 0, 0, 0,
             IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero);
 
@@ -224,26 +213,8 @@ internal sealed class TrayIcon : IDisposable
 
     private void ShowMenu()
     {
-        var (isOn, _) = SafeState();
-        var menu = CreatePopupMenu();
-        AppendMenu(menu, MF_STRING, ID_OPEN, I18n.T("tray.open"));
-        AppendMenu(menu, MF_SEPARATOR, 0, "");
-        AppendMenu(menu, MF_STRING, ID_TOGGLE, isOn ? I18n.T("tray.close") : I18n.T("tray.openHotspot"));
-        AppendMenu(menu, MF_SEPARATOR, 0, "");
-        AppendMenu(menu, MF_STRING, ID_EXIT, I18n.T("tray.exit"));
-
-        GetCursorPos(out var pt);
-        SetForegroundWindow(_hwnd);
-        var cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.X, pt.Y, _hwnd, IntPtr.Zero);
-        PostMessage(_hwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero);
-        DestroyMenu(menu);
-
-        switch (cmd)
-        {
-            case ID_OPEN: _onOpen(); break;
-            case ID_TOGGLE: _onToggle(); break;
-            case ID_EXIT: _onExit(); break;
-        }
+        if (!GetCursorPos(out var pt)) return;
+        _onMenu(pt.X, pt.Y);
     }
 
     public void Dispose()
@@ -337,25 +308,7 @@ internal sealed class TrayIcon : IDisposable
     private static extern bool Shell_NotifyIcon(uint dwMessage, ref NOTIFYICONDATA lpData);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr CreatePopupMenu();
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool AppendMenu(IntPtr hMenu, uint uFlags, int uIDNewItem, string lpNewItem);
-
-    [DllImport("user32.dll")]
-    private static extern bool DestroyMenu(IntPtr hMenu);
-
-    [DllImport("user32.dll")]
-    private static extern int TrackPopupMenuEx(IntPtr hMenu, uint fuFlags, int x, int y, IntPtr hwnd, IntPtr lptpm);
-
-    [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int ExtractIconEx(string lpszFile, int nIconIndex, out IntPtr phiconLarge, out IntPtr phiconSmall, int nIcons);

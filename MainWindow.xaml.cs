@@ -38,7 +38,7 @@ public sealed partial class MainWindow : Window
     private const int WindowHeight = 600;
     private const double NavExpandedWidth = 144;
     private const double NavCollapsedWidth = 48;
-    private const string AppVersion = "0.8.7";
+    private const string AppVersion = "0.8.8";
 
     private readonly AppWindow _appWindow;
     private readonly TetheringService _tether = new();
@@ -62,6 +62,13 @@ public sealed partial class MainWindow : Window
     private readonly HashSet<string> _blockedIps = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<string> _lastSources = Array.Empty<string>();
     private TrayIcon? _tray;
+    private TrayMenuWindow? _trayMenu;
+    private long _lastDeviceRefresh;
+
+    // 常驻画笔：避免每秒刷新时反复 new SolidColorBrush，原生合成资源会累积
+    private readonly SolidColorBrush _brushOn = new(Color.FromArgb(255, 30, 158, 82));
+    private readonly SolidColorBrush _brushWaiting = new(Color.FromArgb(255, 214, 150, 0));
+    private readonly SolidColorBrush _brushOff = new(Color.FromArgb(255, 154, 160, 166));
     private DesktopBackdropCapture.Result? _desktopBackdrop;
     private readonly bool _autoStarted;
     private bool _narrowLayout;
@@ -122,7 +129,8 @@ public sealed partial class MainWindow : Window
                 _backdropApplied = true;
             }
 
-            _tray = new TrayIcon(ShowFromTray, ToggleFromTray, Quit,
+            _tray = new TrayIcon(ShowFromTray,
+                (x, y) => DispatcherQueue.TryEnqueue(() => ShowTrayMenu(x, y)),
                 () => (IsHotspotOn, UseLocalAp ? 0 : _tether.ClientCount));
 
             _timer = DispatcherQueue.CreateTimer();
@@ -1581,14 +1589,26 @@ public sealed partial class MainWindow : Window
 
         _traffic.Sample(IsHotspotOn);
         TrackNetworkActivity();
-        UpdateUi();
+        ApplySleepBlocker();
+
+        // 隐藏到托盘时不做界面渲染：文字排版与画笔会产生大量原生内存，长期累积会让工作集缓慢上涨
+        if (_isWindowVisible) UpdateUi();
+
         await TrackAutoOffAsync();
 
-        if (_tickCounter % 5 == 0)
+        // 设备枚举：前台最多 2 秒一次，后台最多 5 秒一次，保证连接/断开事件足够及时
+        if (Environment.TickCount64 - _lastDeviceRefresh >= (_isWindowVisible ? 2000 : 5000))
         {
+            _lastDeviceRefresh = Environment.TickCount64;
             SyncSourceOptionsIfNeeded();
             await RefreshDevicesAsync();
         }
+    }
+
+    /// <summary>热点开启期间阻止系统休眠（可在设置里关闭），关闭后恢复，不影响屏幕自动关闭。</summary>
+    private void ApplySleepBlocker()
+    {
+        SleepBlocker.SetHotspotActive(_settings.PreventSleep && IsHotspotOn);
     }
 
     // ---------- 界面刷新 ----------
@@ -1604,9 +1624,6 @@ public sealed partial class MainWindow : Window
         var isOn = IsHotspotOn;
         var local = UseLocalAp;
 
-        // 热点开启期间阻止系统休眠（可在设置里关闭），关闭后恢复，不影响屏幕自动关闭
-        SleepBlocker.SetHotspotActive(_settings.PreventSleep && isOn);
-
         _suppressToggleEvents = true;
         HotspotToggle.IsOn = isOn;
         _suppressToggleEvents = false;
@@ -1615,28 +1632,28 @@ public sealed partial class MainWindow : Window
         {
             HeroTitle.Text = I18n.T("hero.title.lan");
             HeroSubtitle.Text = I18n.T("hero.sub.lan", FormatDuration(_uptime.Elapsed));
-            StatusDot.Fill = new SolidColorBrush(Color.FromArgb(255, 30, 158, 82));
+            StatusDot.Fill = _brushOn;
             StatusPillText.Text = WithHotspotName(I18n.T("status.lan"));
         }
         else if (isOn)
         {
             HeroTitle.Text = I18n.T("hero.title.on");
             HeroSubtitle.Text = I18n.T("hero.sub.on", _tether.SourceName, FormatDuration(_uptime.Elapsed));
-            StatusDot.Fill = new SolidColorBrush(Color.FromArgb(255, 30, 158, 82));
+            StatusDot.Fill = _brushOn;
             StatusPillText.Text = WithHotspotName(I18n.T("status.on"));
         }
         else if (_desiredOn)
         {
             HeroTitle.Text = I18n.T("hero.title.waiting");
             HeroSubtitle.Text = I18n.T("hero.sub.waiting");
-            StatusDot.Fill = new SolidColorBrush(Color.FromArgb(255, 214, 150, 0));
+            StatusDot.Fill = _brushWaiting;
             StatusPillText.Text = I18n.T("status.waiting");
         }
         else
         {
             HeroTitle.Text = I18n.T("hero.title.off");
             HeroSubtitle.Text = I18n.T("hero.sub.off");
-            StatusDot.Fill = new SolidColorBrush(Color.FromArgb(255, 154, 160, 166));
+            StatusDot.Fill = _brushOff;
             StatusPillText.Text = I18n.T("status.off");
         }
 
@@ -2874,6 +2891,22 @@ public sealed partial class MainWindow : Window
 
     // ---------- 托盘与生命周期 ----------
 
+    /// <summary>托盘右键菜单：首次使用时创建，之后常驻复用，样式跟随主窗口的背景材质与主题。</summary>
+    private void ShowTrayMenu(int screenX, int screenY)
+    {
+        try
+        {
+            _trayMenu ??= new TrayMenuWindow(ShowFromTray, ToggleFromTray, Quit,
+                () => _settings.Backdrop, () => _settings.Theme, () => _isWindowVisible,
+                () => { _trayMenu = null; });
+            _trayMenu.ShowAt(screenX, screenY, IsHotspotOn);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Write("traymenu: show failed " + ex.Message);
+        }
+    }
+
     public void ShowFromTray()
     {
         try
@@ -2884,7 +2917,7 @@ public sealed partial class MainWindow : Window
             if (!_backdropApplied)
             {
                 _backdropApplied = true;
-                if (_desktopBackdrop is null)
+                if (_desktopBackdrop is null && _settings.UsesWallpaper)
                 {
                     try { _desktopBackdrop = DesktopBackdropCapture.Capture(); } catch { }
                 }
@@ -2903,40 +2936,70 @@ public sealed partial class MainWindow : Window
     {
         _appWindow.Hide();
         _isWindowVisible = false;
-        // 隐藏期间降低刷新频率，减少唤醒与耗电
+        // 隐藏期间降频，但保留 5 秒采样，保证设备事件最多延迟 5 秒
         _timer.Interval = TimeSpan.FromSeconds(5);
         ScheduleHiddenTrim();
     }
 
-    /// <summary>隐藏 30 秒后释放壁纸底图并回收工作集，降低托盘常驻内存。</summary>
+    /// <summary>隐藏 30 秒后释放壁纸底图并回收工作集；之后每 5 分钟再回收一次，压住刷新带来的回升。</summary>
     private void ScheduleHiddenTrim()
     {
         CancelHiddenTrim();
         var cts = new CancellationTokenSource();
         _hiddenTrimCts = cts;
+
         _ = Task.Run(async () =>
         {
             try { await Task.Delay(TimeSpan.FromSeconds(30), cts.Token); }
             catch { return; }
 
-            DispatcherQueue.TryEnqueue(() =>
+            var first = true;
+            while (!cts.IsCancellationRequested)
             {
-                if (cts.IsCancellationRequested || _isWindowVisible) return;
+                var log = first;
+                first = false;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!cts.IsCancellationRequested && !_isWindowVisible) TrimWhileHidden(log);
+                });
 
-                try
-                {
-                    WallpaperLayer.Source = null;
-                    _desktopBackdrop = null;   // 释放抓屏像素缓冲
-                    _backdropApplied = false;
-                    EmptyWorkingSet(GetCurrentProcess());
-                    Diagnostics.Log.Write("tray: backdrop released, working set trimmed");
-                }
-                catch (Exception ex)
-                {
-                    Diagnostics.Log.Write("tray: trim failed " + ex.Message);
-                }
-            });
+                try { await Task.Delay(TimeSpan.FromMinutes(5), cts.Token); }
+                catch { return; }
+            }
         });
+    }
+
+    /// <summary>释放壁纸底图、做一次压缩 GC 并回收工作集。</summary>
+    private void TrimWhileHidden(bool log)
+    {
+        try
+        {
+            WallpaperLayer.Source = null;
+            _desktopBackdrop = null;   // 释放抓屏像素缓冲
+            _backdropApplied = false;
+
+            // 释放云母/亚克力控制器：隐藏期间不需要背景材质，重新打开窗口时再按设置重建
+            SystemBackdrop = null;
+
+            // 先做一次完整压缩 GC，把空闲的托管页还给系统（只 EmptyWorkingSet 不会减少私有提交）
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+            using var me = Process.GetCurrentProcess();
+            var wsBefore = me.WorkingSet64 / 1048576;
+            EmptyWorkingSet(GetCurrentProcess());
+            me.Refresh();
+
+            if (!log) return;
+
+            Diagnostics.Log.Write(
+                $"tray: trimmed {wsBefore}MB -> {me.WorkingSet64 / 1048576}MB private={me.PrivateMemorySize64 / 1048576}MB heap={GC.GetTotalMemory(false) / 1048576}MB");
+        }
+        catch (Exception ex)
+        {
+            if (log) Diagnostics.Log.Write("tray: trim failed " + ex.Message);
+        }
     }
 
     private void CancelHiddenTrim()
@@ -2977,6 +3040,9 @@ public sealed partial class MainWindow : Window
         SleepBlocker.SetHotspotActive(false);
         _tray?.Dispose();
         _tray = null;
+
+        try { _trayMenu?.Close(); } catch { }
+        _trayMenu = null;
 
         _traffic.Flush();
 
