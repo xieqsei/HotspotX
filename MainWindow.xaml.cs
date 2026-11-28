@@ -36,7 +36,7 @@ public sealed partial class MainWindow : Window
     private const int WindowHeight = 600;
     private const double NavExpandedWidth = 144;
     private const double NavCollapsedWidth = 48;
-    private const string AppVersion = "0.8.6";
+    private const string AppVersion = "0.8.5";
 
     private readonly AppWindow _appWindow;
     private readonly TetheringService _tether = new();

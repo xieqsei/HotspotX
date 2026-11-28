@@ -10,7 +10,7 @@
 ; 用户数据（流量统计、设置）位于 %LOCALAPPDATA%\XHotspot，卸载时保留
 ; ============================================================
 #define MyAppName "HotspotX"
-#define MyAppVersion "0.8.6"
+#define MyAppVersion "0.8.5"
 #define MyAppPublisher "HotspotX"
 ; 进程名/文件名统一为 HotspotX，与安装向导里显示的程序名一致
 #define MyAppExeName "HotspotX.exe"
@@ -27,11 +27,11 @@ AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL=https://github.com/xieqsei/HotspotX
 AppSupportURL=https://github.com/xieqsei/HotspotX/issues
-VersionInfoVersion=0.8.6.0
+VersionInfoVersion=0.8.5.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=HotspotX 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=0.8.6
+VersionInfoProductVersion=0.8.5
 UninstallDisplayName={#MyAppName}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
