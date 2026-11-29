@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -38,12 +38,13 @@ public sealed partial class MainWindow : Window
     private const int WindowHeight = 600;
     private const double NavExpandedWidth = 144;
     private const double NavCollapsedWidth = 48;
-    private const string AppVersion = "0.8.8";
+    private const string AppVersion = "0.8.9";
 
     private readonly AppWindow _appWindow;
     private readonly TetheringService _tether = new();
     private readonly LocalAccessPoint _localAp = new();
     private readonly TrafficMonitor _traffic = new();
+    private readonly ScreenGuard _screenGuard = new();
     private readonly AppSettings _settings;
     private readonly DispatcherQueueTimer _timer;
     private readonly List<SourceOption> _sourceOptions = new();
@@ -108,7 +109,9 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            Diagnostics.Log.Write("ui: ctor begin");
             InitializeComponent();
+            Diagnostics.Log.Write("ui: xaml loaded");
 
             _desktopBackdrop = desktopBackdrop;
             _autoStarted = autoStarted;
@@ -117,10 +120,12 @@ public sealed partial class MainWindow : Window
             _appWindow = AppWindow;
 
             InitUsageChart();
+            Diagnostics.Log.Write("ui: chart ok");
 
             ConfigureWindow();
             InitDefaults();
             LoadSettingsIntoUi();
+            Diagnostics.Log.Write("ui: defaults ok");
 
             ApplyTheme();
             if (!startHidden)
@@ -128,10 +133,12 @@ public sealed partial class MainWindow : Window
                 ApplyBackdrop();
                 _backdropApplied = true;
             }
+            Diagnostics.Log.Write("ui: theme/backdrop ok");
 
             _tray = new TrayIcon(ShowFromTray,
                 (x, y) => DispatcherQueue.TryEnqueue(() => ShowTrayMenu(x, y)),
                 () => (IsHotspotOn, UseLocalAp ? 0 : _tether.ClientCount));
+            Diagnostics.Log.Write("ui: tray ok");
 
             _timer = DispatcherQueue.CreateTimer();
             _timer.Interval = TimeSpan.FromSeconds(1);
@@ -177,6 +184,7 @@ public sealed partial class MainWindow : Window
             SelectPage("overview");
             SetNavCollapsed(true);
 
+            Diagnostics.Log.Write("ui: ctor done, initializing");
             _ = InitializeAsync(startHidden);
         }
         catch (Exception ex)
@@ -240,12 +248,16 @@ public sealed partial class MainWindow : Window
             _windowProcDelegate = WindowProc;
             _oldWndProc = SetWindowLongPtr(_windowHandle, GwlWndProc,
                 Marshal.GetFunctionPointerForDelegate(_windowProcDelegate));
+
+            _screenGuard.Attach(_windowHandle);
         }
         catch { }
     }
 
     private IntPtr WindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
+        _screenGuard.HandleMessage(msg, wParam, lParam);
+
         if (msg == WmWindowPosChanging)
         {
             try
@@ -814,7 +826,9 @@ public sealed partial class MainWindow : Window
 
             if (!UseLocalAp)
             {
+                Diagnostics.Log.Write("init: ensure manager");
                 _tether.EnsureManager();
+                Diagnostics.Log.Write("init: manager ready=" + _tether.IsReady);
 
                 var actualSsid = _tether.Ssid;
                 if (!string.IsNullOrWhiteSpace(actualSsid)) SsidBox.Text = actualSsid;
@@ -822,12 +836,22 @@ public sealed partial class MainWindow : Window
                 if (!string.IsNullOrWhiteSpace(actualPass)) PasswordBox.Password = actualPass;
             }
 
+            Diagnostics.Log.Write("init: refresh state");
+            await _tether.RefreshStateAsync();
+            Diagnostics.Log.Write("init: state refreshed");
+            Diagnostics.Log.Write("init: update ui");
             UpdateUi();
+            Diagnostics.Log.Write("init: ui updated");
 
             if (_settings.AutoStartHotspot)
+            {
+                Diagnostics.Log.Write("init: starting hotspot");
                 await StartHotspotAsync();
+                Diagnostics.Log.Write("init: hotspot started");
+            }
 
             await RefreshDevicesAsync();
+            Diagnostics.Log.Write("init: devices refreshed");
             UpdateBlacklistUi();
         }
         catch (Exception ex)
@@ -1519,10 +1543,26 @@ public sealed partial class MainWindow : Window
 
     private async void OnTick(DispatcherQueueTimer sender, object args)
     {
+        var started = Environment.TickCount64;
         try
         {
             SyncClientSizeToDpi();
+
+            // 诊断「熄屏后又自己亮」：隐藏期间记录距最后一次键鼠输入的时间；
+            // 熄屏静默期间每次心跳都记，便于确认屏幕是自己亮的还是有输入。
+            if (!_isWindowVisible)
+            {
+                var quiet = DateTime.UtcNow < _quietUntil;
+                _idleTicks++;
+                if (quiet || _idleTicks % 10 == 0)
+                    Diagnostics.Log.Write($"idle: hidden{(quiet ? " quiet" : "")} lastInput={LastInputAgeMs()}ms");
+            }
+
             await TickAsync();
+
+            // 单次刷新超过 3 秒说明某个系统调用在拖慢界面线程，记下来方便定位卡顿
+            var cost = Environment.TickCount64 - started;
+            if (cost > 3000) Diagnostics.Log.Write($"tick: slow {cost}ms");
         }
         catch (Exception ex)
         {
@@ -1587,6 +1627,8 @@ public sealed partial class MainWindow : Window
         if (IsHotspotOn && !_uptime.IsRunning) _uptime.Start();
         if (!IsHotspotOn) _uptime.Reset();
 
+        await _tether.RefreshStateAsync();
+
         _traffic.Sample(IsHotspotOn);
         TrackNetworkActivity();
         ApplySleepBlocker();
@@ -1596,8 +1638,9 @@ public sealed partial class MainWindow : Window
 
         await TrackAutoOffAsync();
 
-        // 设备枚举：前台最多 2 秒一次，后台最多 5 秒一次，保证连接/断开事件足够及时
-        if (Environment.TickCount64 - _lastDeviceRefresh >= (_isWindowVisible ? 2000 : 5000))
+        // 设备枚举：前台最多 2 秒一次，后台最多 5 秒一次；熄屏静默期间降到 30 秒，避免把屏幕唤亮
+        var interval = _isWindowVisible ? 2000 : DateTime.UtcNow < _quietUntil ? 30000 : 5000;
+        if (Environment.TickCount64 - _lastDeviceRefresh >= interval)
         {
             _lastDeviceRefresh = Environment.TickCount64;
             SyncSourceOptionsIfNeeded();
@@ -2545,10 +2588,73 @@ public sealed partial class MainWindow : Window
         SetHint(KeepAliveToggle.IsOn ? "hint.keepaliveOn" : "hint.keepaliveOff");
     }
 
-    private void ScreenOff_Click(object sender, RoutedEventArgs e)
+    private int _idleTicks;
+
+    /// <summary>熄屏静默截止时间：此之前隐藏状态不做回收、降低设备枚举频率。</summary>
+    private DateTime _quietUntil = DateTime.MinValue;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
     {
-        SleepBlocker.TurnOffScreen();
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+    /// <summary>距离最后一次键鼠输入过了多少毫秒；-1 表示读取失败。</summary>
+    private static long LastInputAgeMs()
+    {
+        var info = new LastInputInfo { cbSize = (uint)Marshal.SizeOf<LastInputInfo>() };
+        if (!GetLastInputInfo(ref info)) return -1;
+
+        return unchecked((uint)Environment.TickCount - info.dwTime);
+    }
+
+    private async void ScreenOff_Click(object sender, RoutedEventArgs e)
+    {
+        // 顺序很关键：先隐藏并完成一次回收，等界面活动彻底停下，最后才关屏。
+        // 反过来做（先关屏、隐藏后再回收）时，回收引发的重绘会把刚熄灭的屏幕重新点亮。
         SetHint("hint.screenOff");
+        _quietUntil = DateTime.MaxValue;   // 熄屏期间不再做任何回收，直到用户重新打开窗口
+        HideToTray();
+
+        await Task.Delay(400);             // 等隐藏动画与最后一帧结束
+        await TrimNowAsync();              // 先把内存收回，避免熄屏后才发生 GC 与重绘
+        await Task.Delay(600);             // 等回收后的重绘、分页活动平静下来
+
+        SleepBlocker.TurnOffScreen();
+        Diagnostics.Log.Write("screen: off posted");
+
+        // 只有从这里（按钮）熄屏才开启守护：键鼠的链路保活空报告会点亮屏幕，检测到就重新关屏
+        _screenGuard.Arm();
+    }
+
+    /// <summary>立即做一次回收：释放壁纸底图并在后台线程压缩 GC、回收工作集。</summary>
+    private async Task TrimNowAsync()
+    {
+        try
+        {
+            WallpaperLayer.Source = null;
+            _desktopBackdrop = null;
+            _backdropApplied = false;
+        }
+        catch { }
+
+        await Task.Run(() =>
+        {
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+                using var me = Process.GetCurrentProcess();
+                EmptyWorkingSet(me.Handle);
+            }
+            catch { }
+        });
     }
 
     private void AutoOffToggle_Toggled(object sender, RoutedEventArgs e)
@@ -2911,7 +3017,10 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            _screenGuard.Disarm("window shown");
             CancelHiddenTrim();
+            _quietUntil = DateTime.MinValue;   // 用户回来了，恢复正常回收与刷新节奏
+            _idleTicks = 0;
 
             // 托盘启动或刚从托盘恢复时，桌面底图是按需抓取/重建的
             if (!_backdropApplied)
@@ -2960,7 +3069,10 @@ public sealed partial class MainWindow : Window
                 first = false;
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (!cts.IsCancellationRequested && !_isWindowVisible) TrimWhileHidden(log);
+                    if (cts.IsCancellationRequested || _isWindowVisible) return;
+                    // 熄屏静默期间不做回收：压缩 GC 与界面重绘都会产生活动，可能让刚关掉的屏幕又亮起来
+                    if (DateTime.UtcNow < _quietUntil) return;
+                    TrimWhileHidden(log);
                 });
 
                 try { await Task.Delay(TimeSpan.FromMinutes(5), cts.Token); }
@@ -2969,7 +3081,7 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    /// <summary>释放壁纸底图、做一次压缩 GC 并回收工作集。</summary>
+    /// <summary>释放壁纸底图，并在后台线程做一次压缩 GC 与工作集回收。</summary>
     private void TrimWhileHidden(bool log)
     {
         try
@@ -2977,29 +3089,38 @@ public sealed partial class MainWindow : Window
             WallpaperLayer.Source = null;
             _desktopBackdrop = null;   // 释放抓屏像素缓冲
             _backdropApplied = false;
-
-            // 释放云母/亚克力控制器：隐藏期间不需要背景材质，重新打开窗口时再按设置重建
-            SystemBackdrop = null;
-
-            // 先做一次完整压缩 GC，把空闲的托管页还给系统（只 EmptyWorkingSet 不会减少私有提交）
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            GC.WaitForPendingFinalizers();
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-
-            using var me = Process.GetCurrentProcess();
-            var wsBefore = me.WorkingSet64 / 1048576;
-            EmptyWorkingSet(GetCurrentProcess());
-            me.Refresh();
-
-            if (!log) return;
-
-            Diagnostics.Log.Write(
-                $"tray: trimmed {wsBefore}MB -> {me.WorkingSet64 / 1048576}MB private={me.PrivateMemorySize64 / 1048576}MB heap={GC.GetTotalMemory(false) / 1048576}MB");
+            // 不动 SystemBackdrop：设置它会重建合成目标，熄屏后重绘会把屏幕重新点亮
         }
         catch (Exception ex)
         {
-            if (log) Diagnostics.Log.Write("tray: trim failed " + ex.Message);
+            if (log) Diagnostics.Log.Write("tray: trim ui failed " + ex.Message);
         }
+
+        // GC 与回收放到后台线程：在界面线程等待终结器可能死锁，尤其系统刚从睡眠恢复时
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+                using var me = Process.GetCurrentProcess();
+                var wsBefore = me.WorkingSet64 / 1048576;
+                EmptyWorkingSet(me.Handle);
+                me.Refresh();
+
+                if (log)
+                {
+                    Diagnostics.Log.Write(
+                        $"tray: trimmed {wsBefore}MB -> {me.WorkingSet64 / 1048576}MB private={me.PrivateMemorySize64 / 1048576}MB heap={GC.GetTotalMemory(false) / 1048576}MB");
+                }
+            }
+            catch (Exception ex)
+            {
+                if (log) Diagnostics.Log.Write("tray: trim failed " + ex.Message);
+            }
+        });
     }
 
     private void CancelHiddenTrim()
@@ -3037,6 +3158,7 @@ public sealed partial class MainWindow : Window
         _exiting = true;
         CancelHiddenTrim();
         _timer.Stop();
+        _screenGuard.Dispose();
         SleepBlocker.SetHotspotActive(false);
         _tray?.Dispose();
         _tray = null;

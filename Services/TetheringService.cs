@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Networking.Connectivity;
 using Windows.Networking.NetworkOperators;
@@ -20,46 +21,100 @@ public sealed class TetheringService
 {
     private NetworkOperatorTetheringManager? _manager;
 
+    // 设备查询会调用系统 COM（GetTetheringClients），热点刚关闭或服务异常时可能长时间不返回，
+    // 因此放到后台线程并加超时，避免把界面线程一起挂住。
+    private int _clientsInFlight;
+    private IReadOnlyList<TetherClient> _lastClients = Array.Empty<TetherClient>();
+
+    // 热点状态与配置一律走缓存：这些 COM 读取在系统共享服务异常时会永久阻塞，
+    // 放在界面线程上会直接卡死窗口（实测发生过）。后台刷新带 3 秒超时。
+    private int _stateInFlight;
+    private bool _cachedIsOn;
+    private int _cachedClientCount;
+    private int _cachedMaxClients = 8;
+    private string _cachedSsid = "";
+    private string _cachedPassphrase = "";
+    private TetheringWiFiBand _cachedBand = TetheringWiFiBand.Auto;
+
     public bool IsReady => _manager is not null;
 
-    public bool IsOn => _manager?.TetheringOperationalState == TetheringOperationalState.On;
+    /// <summary>给界面用的缓存值，不做 COM 读取。</summary>
+    public bool IsOn => _cachedIsOn;
 
-    public int ClientCount => _manager is null ? 0 : (int)_manager.ClientCount;
+    public int ClientCount => _cachedClientCount;
 
-    public int MaxClients => _manager is null ? 8 : (int)_manager.MaxClientCount;
+    public int MaxClients => _cachedMaxClients;
 
     public string SourceName { get; private set; } = "未连接";
 
     /// <summary>用户指定的上游连接名（为空表示自动选择）。</summary>
     public string? PreferredSource { get; set; }
 
-    /// <summary>当前热点配置使用的频段。</summary>
-    public TetheringWiFiBand CurrentBand
+    /// <summary>当前热点配置使用的频段（缓存）。</summary>
+    public TetheringWiFiBand CurrentBand => _cachedBand;
+
+    public string Ssid => _cachedSsid;
+
+    public string Passphrase => _cachedPassphrase;
+
+    /// <summary>
+    /// 在后台刷新热点状态与配置（最多等 3 秒）。系统共享服务无响应时保持上次的值，不阻塞界面。
+    /// </summary>
+    public async Task RefreshStateAsync()
     {
-        get
+        var manager = _manager;
+        if (manager is null) return;
+        if (Interlocked.CompareExchange(ref _stateInFlight, 1, 0) != 0) return;
+
+        var task = Task.Run(() =>
         {
-            try { return _manager?.GetCurrentAccessPointConfiguration()?.Band ?? TetheringWiFiBand.Auto; }
-            catch { return TetheringWiFiBand.Auto; }
+            try
+            {
+                var on = manager.TetheringOperationalState == TetheringOperationalState.On;
+                var count = (int)manager.ClientCount;
+                var max = (int)manager.MaxClientCount;
+                var config = manager.GetCurrentAccessPointConfiguration();
+                return (on, count, max, config?.Ssid ?? "", config?.Passphrase ?? "",
+                    config?.Band ?? TetheringWiFiBand.Auto);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _stateInFlight, 0);
+            }
+        });
+
+        if (await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(3))) != task)
+        {
+            if (!_stateTimeoutLogged)
+            {
+                _stateTimeoutLogged = true;
+                Diagnostics.Log.Write("tether: 状态查询超过 3 秒未返回，系统共享服务可能在恢复中，本次沿用上次状态");
+            }
+            return;
+        }
+
+        try
+        {
+            var (on, count, max, ssid, pass, band) = await task;
+            _cachedIsOn = on;
+            _cachedClientCount = count;
+            if (max > 0) _cachedMaxClients = max;
+            if (!string.IsNullOrWhiteSpace(ssid)) _cachedSsid = ssid;
+            if (!string.IsNullOrWhiteSpace(pass)) _cachedPassphrase = pass;
+            _cachedBand = band;
+            _stateTimeoutLogged = false;
+        }
+        catch (Exception ex)
+        {
+            if (!_stateTimeoutLogged)
+            {
+                _stateTimeoutLogged = true;
+                Diagnostics.Log.Write("tether: 状态查询失败 " + ex.Message);
+            }
         }
     }
 
-    public string Ssid
-    {
-        get
-        {
-            try { return _manager?.GetCurrentAccessPointConfiguration()?.Ssid ?? ""; }
-            catch { return ""; }
-        }
-    }
-
-    public string Passphrase
-    {
-        get
-        {
-            try { return _manager?.GetCurrentAccessPointConfiguration()?.Passphrase ?? ""; }
-            catch { return ""; }
-        }
-    }
+    private bool _stateTimeoutLogged;
 
     /// <summary>
     /// 选择一个可用于共享的上游连接。优先使用默认联网连接，
@@ -143,9 +198,13 @@ public sealed class TetheringService
         try
         {
             var result = await _manager!.StartTetheringAsync();
-            return result.Status == TetheringOperationStatus.Success
-                ? new TetheringResult(true, "tether.ok")
-                : new TetheringResult(false, Describe(result.Status));
+            if (result.Status == TetheringOperationStatus.Success)
+            {
+                _cachedIsOn = true;
+                return new TetheringResult(true, "tether.ok");
+            }
+
+            return new TetheringResult(false, Describe(result.Status));
         }
         catch (Exception ex)
         {
@@ -161,9 +220,14 @@ public sealed class TetheringService
         try
         {
             var result = await _manager!.StopTetheringAsync();
-            return result.Status == TetheringOperationStatus.Success
-                ? new TetheringResult(true, "tether.off")
-                : new TetheringResult(false, Describe(result.Status));
+            if (result.Status == TetheringOperationStatus.Success)
+            {
+                _cachedIsOn = false;
+                _cachedClientCount = 0;
+                return new TetheringResult(true, "tether.off");
+            }
+
+            return new TetheringResult(false, Describe(result.Status));
         }
         catch (Exception ex)
         {
@@ -179,17 +243,20 @@ public sealed class TetheringService
 
         try
         {
-            var config = _manager!.GetCurrentAccessPointConfiguration();
-            config.Ssid = ssid;
-            config.Passphrase = passphrase;
-            config.Band = band;
+            var config = new NetworkOperatorTetheringAccessPointConfiguration
+            {
+                Ssid = ssid,
+                Passphrase = passphrase,
+                Band = band
+            };
 
-            await _manager.ConfigureAccessPointAsync(config);
+            await _manager!.ConfigureAccessPointAsync(config);
 
-            var applied = _manager.GetCurrentAccessPointConfiguration();
-            return string.Equals(applied.Ssid, ssid, StringComparison.Ordinal)
-                ? new TetheringResult(true, "tether.applied")
-                : new TetheringResult(false, "tether.notApplied");
+            // 不再回读配置：读取本身也是 COM 调用，系统服务异常时会卡住界面
+            _cachedSsid = ssid;
+            _cachedPassphrase = passphrase;
+            _cachedBand = band;
+            return new TetheringResult(true, "tether.applied");
         }
         catch (Exception ex)
         {
@@ -197,33 +264,65 @@ public sealed class TetheringService
         }
     }
 
-    public Task<IReadOnlyList<TetherClient>> GetClientsAsync()
+    public async Task<IReadOnlyList<TetherClient>> GetClientsAsync()
     {
-        if (_manager is null) return Task.FromResult<IReadOnlyList<TetherClient>>(Array.Empty<TetherClient>());
+        var manager = _manager;
+        if (manager is null) return Array.Empty<TetherClient>();
+
+        // 上一次调用还卡在系统里时不再叠加新调用，避免线程堆积
+        if (Interlocked.CompareExchange(ref _clientsInFlight, 1, 0) != 0) return _lastClients;
+
+        var task = Task.Run(() =>
+        {
+            try
+            {
+                return ReadClients(manager);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _clientsInFlight, 0);
+            }
+        });
+
+        var finished = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(3)));
+        if (finished != task)
+        {
+            Diagnostics.Log.Write("tether: GetTetheringClients 超过 3 秒未返回，本次沿用上次的设备列表");
+            return _lastClients;
+        }
 
         try
         {
-            var clients = _manager.GetTetheringClients()
-                .Select(c =>
-                {
-                    var hosts = c.HostNames
-                        .Select(h => h.DisplayName)
-                        .Where(n => !string.IsNullOrWhiteSpace(n))
-                        .ToList();
-
-                    var ip = hosts.FirstOrDefault(IsIPv4) ?? "";
-                    var name = hosts.FirstOrDefault(h => !IsIPv4(h)) ?? (ip.Length > 0 ? ip : "未知设备");
-
-                    return new TetherClient(name, c.MacAddress, ip);
-                })
-                .ToList();
-
-            return Task.FromResult<IReadOnlyList<TetherClient>>(clients);
+            _lastClients = await task;
         }
-        catch
+        catch (Exception ex)
         {
-            return Task.FromResult<IReadOnlyList<TetherClient>>(Array.Empty<TetherClient>());
+            // 少数环境下该 COM 对象只在创建它的线程可用：退回原线程调用一次
+            Diagnostics.Log.Write("tether: 后台读取设备失败，改用界面线程：" + ex.Message);
+            try { _lastClients = ReadClients(manager); } catch { }
         }
+
+        return _lastClients;
+    }
+
+    private static IReadOnlyList<TetherClient> ReadClients(NetworkOperatorTetheringManager manager)
+    {
+        var clients = manager.GetTetheringClients()
+            .Select(c =>
+            {
+                var hosts = c.HostNames
+                    .Select(h => h.DisplayName)
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .ToList();
+
+                var ip = hosts.FirstOrDefault(IsIPv4) ?? "";
+                var name = hosts.FirstOrDefault(h => !IsIPv4(h)) ?? (ip.Length > 0 ? ip : "未知设备");
+
+                return new TetherClient(name, c.MacAddress, ip);
+            })
+            .ToList();
+
+        return clients;
     }
 
     private static bool IsIPv4(string value)

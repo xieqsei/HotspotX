@@ -69,7 +69,7 @@ public static class I18n
 
         // 热点配置
         ["cfg.title"] = ("热点配置", "Hotspot settings"),
-        ["cfg.subtitle"] = ("更改后点击应用", "Apply to take effect"),
+        ["cfg.subtitle"] = ("更改后点击", "Then click"),
         ["cfg.ssid"] = ("网络名称（SSID）", "Network name (SSID)"),
         ["cfg.pass"] = ("密码（至少 8 位）", "Password (min. 8 chars)"),
         ["cfg.pass.ph"] = ("至少 8 位字符", "At least 8 characters"),

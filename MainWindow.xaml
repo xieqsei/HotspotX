@@ -326,12 +326,19 @@
                                 <Border x:Name="ConfigCard" Style="{StaticResource CardStyle}">
                                     <StackPanel Spacing="10">
                                         <Grid>
-                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                                                 <FontIcon Glyph="&#xE9E9;" FontSize="13" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                                 <TextBlock Text="热点配置" Tag="cfg.title" Style="{StaticResource SectionTitleStyle}" />
                                             </StackPanel>
-                                            <TextBlock Text="更改后点击应用" Tag="cfg.subtitle" HorizontalAlignment="Right"
-                                                       VerticalAlignment="Center" Style="{StaticResource SubtleStyle}" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8"
+                                                        HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <TextBlock Text="更改后点击" Tag="cfg.subtitle"
+                                                           VerticalAlignment="Center" Style="{StaticResource SubtleStyle}" />
+                                                <Button x:Name="ApplyButton" Content="应用配置" Tag="cfg.apply" Padding="14,5" FontSize="12"
+                                                        Style="{StaticResource AccentButtonStyle}"
+                                                        VerticalAlignment="Center"
+                                                        Click="ApplyConfig_Click" />
+                                            </StackPanel>
                                         </Grid>
 
                                         <Grid ColumnSpacing="10">
@@ -386,11 +393,6 @@
                                                           SelectionChanged="SourceCombo_SelectionChanged" />
                                             </StackPanel>
                                         </Grid>
-
-                                        <Button x:Name="ApplyButton" Content="应用配置" Tag="cfg.apply" Padding="16,6" FontSize="12"
-                                                Style="{StaticResource AccentButtonStyle}"
-                                                HorizontalAlignment="Right" Margin="0,2,0,0"
-                                                Click="ApplyConfig_Click" />
                                     </StackPanel>
                                 </Border>
 

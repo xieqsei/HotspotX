@@ -38,6 +38,7 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        Diagnostics.Log.Write("app: launched " + string.Join(" ", Environment.GetCommandLineArgs().Skip(1)));
         var cmdArgs = Environment.GetCommandLineArgs();
         var startHidden = cmdArgs.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
         // 安装程序用 --exit 请求已有实例正常退出（走完整清理流程，避免强制结束留下卡死进程）
@@ -97,5 +98,6 @@ public partial class App : Application
         }
 
         MainWindow = new MainWindow(startHidden, backdrop, autoStarted);
+        Diagnostics.Log.Write("app: window created");
     }
 }

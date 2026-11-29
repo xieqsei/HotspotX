@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -9,9 +9,9 @@
     <AssemblyName>HotspotX</AssemblyName>
     <AssemblyTitle>HotspotX</AssemblyTitle>
     <Product>HotspotX</Product>
-    <Version>0.8.8</Version>
-    <FileVersion>0.8.8.0</FileVersion>
-    <AssemblyVersion>0.8.8.0</AssemblyVersion>
+    <Version>0.8.9</Version>
+    <FileVersion>0.8.9.0</FileVersion>
+    <AssemblyVersion>0.8.9.0</AssemblyVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
